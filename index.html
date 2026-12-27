@@ -11,11 +11,66 @@ button:hover,button:focus-visible{color:#18251d;background:#cbffb1}
 import * as T from 'three';import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 const scene=new T.Scene();scene.background=null;scene.fog=new T.Fog(0x10151e,12,35);
 const camera=new T.PerspectiveCamera(38,innerWidth/innerHeight,.1,100);camera.position.set(1,2.02,6.16);
-const renderer=new T.WebGLRenderer({antialias:true,alpha:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;document.body.append(renderer.domElement);
+// Depth-buffered CPU rendering for browsers without WebGL 2
+function software(canvas){
+ const ctx=canvas.getContext('2d'),matrix=new T.Matrix4(),normal=new T.Matrix3()
+ let w,h,img,depth,last=-100
+ function setSize(x,y){
+  const ratio=Math.min(1,830/Math.max(x,y))
+  w=canvas.width=Math.round(x*ratio);h=canvas.height=Math.round(y*ratio)
+  canvas.style.width=x+'px';canvas.style.height=y+'px'
+  img=ctx.createImageData(w,h);depth=new Float32Array(w*h)
+ }
+ function render(scene,camera){
+  scene.updateMatrixWorld();camera.updateMatrixWorld()
+  const vp=new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+  depth.fill(Infinity);const pixels=img.data;pixels.fill(0)
+  scene.traverseVisible(obj=>{
+   if(!obj.isMesh||obj.material.isShadowMaterial)return
+   matrix.multiplyMatrices(vp,obj.matrixWorld);normal.getNormalMatrix(obj.matrixWorld)
+   const g=obj.geometry,v=new T.Vector3(),p=g.attributes.position,n=g.attributes.normal
+   const data=g.userData.projected??=new Float32Array(p.count*4)
+   for(let i=0;i<p.count;i++){
+    v.fromBufferAttribute(p,i).applyMatrix4(matrix)
+    data[i*4]=(v.x+1)*w*.5;data[i*4+1]=(1-v.y)*h*.5;data[i*4+2]=v.z
+    v.fromBufferAttribute(n,i).applyNormalMatrix(normal)
+    data[i*4+3]=.58+Math.max(0,.37*v.x+.6*v.y+.55*v.z)+Math.max(0,-.2*v.x+.15*v.y-.65*v.z)
+   }
+   const color=obj.material.color.clone().convertLinearToSRGB().multiplyScalar(220)
+   const index=g.index?.array
+   for(let i=0;i<(index?.length??p.count);i+=3){
+    const a=4*(index?index[i]:i),b=4*(index?index[i+1]:i+1),c=4*(index?index[i+2]:i+2)
+    const x=data[a],y=data[a+1],u=data[b]-x,v=data[b+1]-y,r=data[c]-x,s=data[c+1]-y,D=u*s-v*r
+    if(D>=0||data[a]>1e6)continue
+    const xmax=Math.min(w-1,x+Math.max(0,u,r)),ymax=Math.min(h-1,y+Math.max(0,v,s))
+    const xmin=Math.max(0,Math.ceil(x+Math.min(0,u,r)))
+    for(let j=Math.max(0,Math.ceil(y+Math.min(0,v,s)));j<=ymax;j++)
+     for(let k=xmin;k<=xmax;k++){
+      const B=((k-x)*s-(j-y)*r)/D,C=((j-y)*u-(k-x)*v)/D,A=1-B-C
+      if(A<0||B<0||C<0)continue
+      const z=A*data[a+2]+B*data[b+2]+C*data[c+2],q=j*w+k
+      if(z>=depth[q]||z>1||z< -1)continue
+      depth[q]=z
+      const f=A*data[a+3]+B*data[b+3]+C*data[c+3]
+      pixels[q*4]=color.r*f;pixels[q*4+1]=color.g*f;pixels[q*4+2]=color.b*f;pixels[q*4+3]=255
+     }
+   }
+  })
+  ctx.putImageData(img,0,0)
+ }
+ return {domElement:canvas,render,setSize,shadowMap:{},setPixelRatio(){},setAnimationLoop(fn){
+  function tick(t){if(t-last>=49){last=t;fn()}requestAnimationFrame(tick)}
+  requestAnimationFrame(tick)
+ }}
+}
+const canvas=document.createElement('canvas')
+const context=canvas.getContext('webgl2',{antialias:true,alpha:true})
+const renderer=context?new T.WebGLRenderer({canvas,context,alpha:true,antialias:true}):software(canvas)
+renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;document.body.append(renderer.domElement);
 const orbit=new OrbitControls(camera,renderer.domElement);orbit.target.set(0,1.5,0);orbit.enableDamping=true;
 scene.add(new T.HemisphereLight(0xffe6d2,0x53617a,2));const sun=new T.DirectionalLight(0xffe1c0,3);sun.position.set(4,7,5);sun.castShadow=true;scene.add(sun);
 const mat=(c,m=0)=>new T.MeshStandardMaterial({color:c,roughness:.65,metalness:m});const skin=mat(0xb87954),hair=mat(0x171315),shirt=mat(0x17191d),jacket=mat(0x77777b),jeans=mat(0x53667a),shoe=mat(0x20232a),silver=mat(0xc8cbd0,.8),white=mat(0xffeee0),iris=mat(0x35221a);
-const root=new T.Group();scene.add(root);const group=(p,x,y,z)=>{let g=new T.Group();g.position.set(x,y,z);p.add(g);return g};const ell=(p,m,x,y,z,a,b,c)=>{let o=new T.Mesh(new T.SphereGeometry(1,24,16),m);o.position.set(x,y,z);o.scale.set(a,b,c);o.castShadow=true;p.add(o);return o};const tube=(p,m,pts,r)=>{let o=new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(v=>new T.Vector3(...v))),32,r,8,false),m);p.add(o);return o};
+const root=new T.Group();scene.add(root);const group=(p,x,y,z)=>{let g=new T.Group();g.position.set(x,y,z);p.add(g);return g};const ell=(p,m,x,y,z,a,b,c)=>{let o=new T.Mesh(new T.SphereGeometry(1,18,12),m);o.position.set(x,y,z);o.scale.set(a,b,c);o.castShadow=true;p.add(o);return o};const tube=(p,m,pts,r)=>{let o=new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(v=>new T.Vector3(...v))),20,r,6,false),m);p.add(o);return o};
 // Cross sections: height, width radius, depth radius, forward offset
 function shape(parent,m,rows){
  const pos=[],indices=[],N=40
@@ -76,7 +131,7 @@ for(let i=0;i<94;i++){
  tube(head,hair,pts,.033+.011*Math.sin(i))
 }
 tube(head,hair,[[-.14,.32,.16],[-.05,.279,.252],[-.04,.163,.262],[-.118,.178,.235],[-.097,.223,.244]],.015)
-tube(body,silver,[[-.127,.754,.08],[-.139,.6,.205],[0,.407,.272],[.139,.6,.205],[.127,.754,.08]],.008)
+tube(body,silver,[[-.105,.712,.106],[-.133,.6,.219],[0,.407,.268],[.139,.6,.205],[.127,.754,.08]],.008)
 const arms=[],legs=[]
 for(const s of [-1,1]){
  let a=group(body,s*.424,.575,0),e=group(a,0,-.438,0)
@@ -104,8 +159,8 @@ let closeUp=false,look=0
 orbit.enablePan=false;orbit.minDistance=.85;orbit.maxPolarAngle=1.72
 function frame(){
  const d=Math.max(1,.57/camera.aspect)
- orbit.target.set(root.position.x,closeUp?2.63:1.5,root.position.z)
- camera.position.copy(orbit.target).add(new T.Vector3(closeUp?.08:.95,.12,(closeUp?1.61:6.16)*d))
+ orbit.target.set(root.position.x,closeUp?2.68:1.5,root.position.z)
+ camera.position.copy(orbit.target).add(new T.Vector3(closeUp?.08:.95,.12,(closeUp?1.92:6.16)*d))
  orbit.update()
 }
 frame()
